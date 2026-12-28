@@ -1,0 +1,1 @@
+{ "identifier": "main", "description": "Окна JoyDock. Видеосайты и встроенный браузер сюда не входят и к системе доступа не имеют.", "windows": ["main", "overlay", "keyboard"], "permissions": ["core:default", "dialog:default"] }

@@ -1,0 +1,5 @@
+[package]
+name = "pixels"
+version = "0.1.0"
+edition = "2021"
+description = "Быстрое преобразование кадров для записи видео"

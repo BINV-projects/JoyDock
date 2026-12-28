@@ -1,0 +1,55 @@
+[package]
+name = "joydock"
+version = "0.4.0"
+edition = "2021"
+description = "JoyDock: управление компьютером с геймпада"
+
+[[bin]]
+name = "JoyDock"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+png = "0.17"
+pixels = { path = "pixels" }
+sha2 = "0.10"
+qrcodegen = "1.8"
+ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
+native-tls = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+sdl3-sys = { version = "0", features = ["build-from-source-static"] }
+winreg = "0.55"
+windows-core = "0.61"
+wv-core = { package = "windows-core", version = "0.62" } # той же версии, что у WebView2 внутри Tauri
+windows = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
+  "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Power", "Win32_System_Shutdown", "Win32_Security",
+  "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_Devices_FunctionDiscovery",
+  "Media_Control", "Media_Core", "Media_Playback", "Media_MediaProperties", "Media", "Storage", "Foundation_Collections",
+  "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
+  "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_Media", "Win32_Media_MediaFoundation", "Win32_Storage_FileSystem",
+  "Foundation", "Storage_Streams", "Win32_System_ProcessStatus", "Win32_System_LibraryLoader", "Win32_Security_Cryptography", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Globalization" ] }
+
+[profile.release.package.pixels]
+opt-level = 3
+
+[profile.release]
+opt-level = "s"
+codegen-units = 4
+strip = true
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+# только для проверки: виртуальный геймпад вместо настоящего
+virtualpad = []
