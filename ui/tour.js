@@ -1,7 +1,7 @@
 /* Обучение при первом запуске: каждый шаг засчитывается, когда человек сам нажал нужную кнопку */
 const Tour = {
   i: -1, st: {}, el: null,
-  names() { const L = (curPad() || {}).layout; return L === 'ps' ? { a: '✕', b: '○', x: '□', y: '△', rt: 'R2', l: 'L1', r: 'R1', v: 'Share', m: 'Options' } : L === 'nin' ? { a: 'B', b: 'A', x: 'Y', y: 'X', rt: 'ZR', l: 'L', r: 'R', v: '−', m: '+' } : { a: 'A', b: 'B', x: 'X', y: 'Y', rt: 'RT', l: 'LB', r: 'RB', v: 'Вид', m: 'Меню' }; },
+  names() { const L = (curPad() || {}).layout; return L === 'ps' ? { a: '✕', b: '○', x: '□', y: '△', rt: 'R2', f: 'R3', l: 'L1', r: 'R1', v: 'Share', m: 'Options' } : L === 'nin' ? { a: 'B', b: 'A', x: 'Y', y: 'X', rt: 'ZR', f: 'R3', l: 'L', r: 'R', v: '−', m: '+' } : { a: 'A', b: 'B', x: 'X', y: 'Y', rt: 'RT', f: 'R3', l: 'LB', r: 'RB', v: 'Вид', m: 'Меню' }; },
   steps: [
     { t: 'Это JoyDock', d: (n) => `Компьютер, которым можно управлять с дивана. За минуту покажу главное, и всё сразу попробуете. Нажмите <b>${n.a}</b>, чтобы начать.`, h: () => `<div class="boot" style="background:none;height:22rem">${bootHtml('dock').replace(/^<div class="boot">|<\/div>$/g, '')}</div>`, free: true },
     { t: 'Перемещение', d: () => 'Рамка показывает, что выбрано. Двигайте её крестовиной или левым стиком. Пройдите по всем плиткам.',

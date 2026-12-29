@@ -1,6 +1,6 @@
 [package]
 name = "joydock"
-version = "0.4.0"
+version = "0.11.0"
 edition = "2021"
 description = "JoyDock: управление компьютером с геймпада"
 
@@ -38,10 +38,14 @@ windows = { version = "0.61", features = [
   "Media_Control", "Media_Core", "Media_Playback", "Media_MediaProperties", "Media", "Storage", "Foundation_Collections",
   "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
   "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_Media", "Win32_Media_MediaFoundation", "Win32_Storage_FileSystem",
-  "Foundation", "Storage_Streams", "Win32_System_ProcessStatus", "Win32_System_LibraryLoader", "Win32_Security_Cryptography", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Globalization" ] }
+  "Foundation", "Storage_Streams", "Win32_System_ProcessStatus", "Win32_System_LibraryLoader", "Win32_Security_Cryptography", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Globalization", "Win32_UI_Accessibility", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_IO" ] }
 
 [profile.release.package.pixels]
 opt-level = 3
+
+# своя копия SDL с поддержкой Flydigi Direwolf: её готовит sdl/prepare.py
+[patch.crates-io]
+sdl3-src = { path = "../vendor/sdl3-src" }
 
 [profile.release]
 opt-level = "s"

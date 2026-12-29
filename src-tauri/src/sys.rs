@@ -108,7 +108,7 @@ pub fn windows_list() -> Vec<Value> {
 
 pub fn close_window(h: isize) { unsafe { let _ = PostMessageW(Some(HWND(h as *mut c_void)), WM_CLOSE, WPARAM(0), LPARAM(0)); } }
 
-fn all_windows() -> Vec<isize> { let mut hs = vec![]; unsafe { let _ = EnumWindows(Some(collect), LPARAM(&mut hs as *mut Vec<isize> as isize)); } hs }
+pub fn all_windows() -> Vec<isize> { let mut hs = vec![]; unsafe { let _ = EnumWindows(Some(collect), LPARAM(&mut hs as *mut Vec<isize> as isize)); } hs }
 
 /// Видимые окна программ из папки игры
 pub fn game_windows(dir: &Path) -> Vec<isize> {
@@ -116,6 +116,92 @@ pub fn game_windows(dir: &Path) -> Vec<isize> {
         let hw = HWND(*h as *mut c_void);
         IsWindowVisible(hw).as_bool() && GetWindowTextLengthW(hw) > 0 && !GetWindow(hw, GW_OWNER).is_ok_and(|o| !o.is_invalid())
     } && pid_path(hwnd_pid(*h)).is_some_and(|p| inside(&p, dir))).collect()
+}
+/// Окно открыто и видно (программы вроде Discord при закрытии прячутся в трей)
+pub fn alive(h: isize) -> bool { let hw = HWND(h as *mut c_void); unsafe { IsWindow(Some(hw)).as_bool() && IsWindowVisible(hw).as_bool() } }
+/// Окно запущено от имени администратора, а мы нет: Windows не пропустит к нему наши нажатия
+pub fn stronger(h: isize) -> bool {
+    use windows::Win32::{Foundation::{CloseHandle, HANDLE}, Security::*, System::Threading::*};
+    unsafe fn admin(p: HANDLE) -> Option<bool> { unsafe {
+        let mut t = HANDLE::default(); OpenProcessToken(p, TOKEN_QUERY, &mut t).ok()?;
+        let (mut e, mut n) = (TOKEN_ELEVATION::default(), 0);
+        let r = GetTokenInformation(t, TokenElevation, Some(&mut e as *mut _ as *mut c_void), size_of::<TOKEN_ELEVATION>() as u32, &mut n); let _ = CloseHandle(t);
+        r.ok().map(|_| e.TokenIsElevated != 0)
+    } }
+    unsafe {
+        if admin(GetCurrentProcess()).unwrap_or(true) { return false }
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, hwnd_pid(h)) else { return false };
+        let r = admin(p); let _ = CloseHandle(p); r.unwrap_or(true)
+    }
+}
+pub fn iconic(h: isize) -> bool { unsafe { IsIconic(HWND(h as *mut c_void)).as_bool() } }
+pub fn hide_window(h: isize) { unsafe { let _ = ShowWindowAsync(HWND(h as *mut c_void), SW_HIDE); } }
+
+// ---------- настоящий полный экран ----------
+fn covers(h: isize) -> bool { let (mut r, s) = (RECT::default(), monitor_rect(monitor_of(h))); unsafe { GetWindowRect(HWND(h as *mut c_void), &mut r).is_ok() && r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom } }
+/// Просит Windows убрать панель задач с дороги, пока активно это окно
+fn mark_fullscreen(h: isize, on: bool) { com(move || unsafe { if let Ok(t) = CoCreateInstance::<_, ITaskbarList2>(&TaskbarList, None, CLSCTX_INPROC_SERVER) { if t.HrInit().is_ok() { let _ = t.MarkFullscreenWindow(HWND(h as *mut c_void), on); } } }); }
+/// Окно без рамок ровно по прямоугольнику экрана или его части
+pub fn cover(h: isize, r: RECT) {
+    unsafe { let _ = SetWindowPos(HWND(h as *mut c_void), Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW); }
+    mark_fullscreen(h, true);
+}
+/// Обои: без рамки, без кнопки на панели задач, сразу под окном JoyDock
+pub fn slide_under(h: isize, top: isize, r: RECT) {
+    let hw = HWND(h as *mut c_void);
+    unsafe {
+        SetWindowLongPtrW(hw, GWL_STYLE, (WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize);
+        SetWindowLongPtrW(hw, GWL_EXSTYLE, (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 as isize);
+        let _ = SetWindowPos(hw, Some(HWND(top as *mut c_void)), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+    }
+}
+static SAVED: std::sync::Mutex<Vec<(isize, isize, WINDOWPLACEMENT, RECT)>> = std::sync::Mutex::new(Vec::new());
+/// Растягивает чужое окно на весь экран без рамок, а при повторном вызове возвращает как было
+pub fn toggle_fullscreen(h: isize) {
+    let hw = HWND(h as *mut c_void);
+    let Ok(mut l) = SAVED.lock() else { return };
+    l.retain(|x| unsafe { IsWindow(Some(HWND(x.0 as *mut c_void))).as_bool() });
+    unsafe {
+        if let Some(i) = l.iter().position(|x| x.0 == h) {
+            let (_, style, p, o) = l.remove(i);
+            SetWindowLongPtrW(hw, GWL_STYLE, style);
+            mark_fullscreen(h, false);
+            let _ = SetWindowPlacement(hw, &p);
+            let full = p.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+            let _ = SetWindowPos(hw, None, o.left, o.top, o.right - o.left, o.bottom - o.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | if full { SWP_NOMOVE | SWP_NOSIZE } else { SET_WINDOW_POS_FLAGS(0) });
+            return;
+        }
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        if GetWindowPlacement(hw, &mut p).is_err() { return }
+        let style = GetWindowLongPtrW(hw, GWL_STYLE);
+        let (r, mut o) = (monitor_rect(monitor_of(h)), RECT::default());
+        let _ = GetWindowRect(hw, &mut o);
+        if IsZoomed(hw).as_bool() { let _ = ShowWindow(hw, SW_RESTORE); }
+        SetWindowLongPtrW(hw, GWL_STYLE, style & !((WS_CAPTION | WS_THICKFRAME).0 as isize));
+        l.push((h, style, p, o));
+        cover(h, r);
+    }
+}
+/// Ждёт окно только что открытой программы и разворачивает его. Браузер переводится в полный экран клавишей F11.
+pub fn enlarge(before: Vec<isize>, exe: Option<PathBuf>, browser: bool) {
+    std::thread::spawn(move || {
+        let (mut last, start) = (0, std::time::Instant::now());
+        while start.elapsed() < std::time::Duration::from_secs(15) {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let f = fg();
+            // чужие окна, открытые раньше, не трогаем
+            let ours = f != 0 && hwnd_pid(f) != std::process::id() && !is_shell(f) && alive(f) && (!before.contains(&f) || exe.is_some() && pid_path(hwnd_pid(f)) == exe);
+            if !ours { last = 0; continue }
+            if last != f { last = f; continue }
+            if covers(f) { return }
+            unsafe {
+                if GetWindowLongW(HWND(f as *mut c_void), GWL_STYLE) as u32 & WS_MAXIMIZEBOX.0 == 0 { return } // диалоги и установщики остаются своего размера
+                let _ = ShowWindowAsync(HWND(f as *mut c_void), SW_MAXIMIZE);
+            }
+            if browser { std::thread::sleep(std::time::Duration::from_millis(1200)); if fg() == f && !covers(f) { crate::input::tap("fullscreen") } }
+            return;
+        }
+    });
 }
 pub fn minimize(h: isize) { unsafe { let _ = ShowWindowAsync(HWND(h as *mut c_void), SW_MINIMIZE); } }
 pub fn kill_inside(dir: &Path) {
@@ -318,6 +404,8 @@ pub fn title(h: isize) -> String { let mut b = [0u16; 256]; let n = unsafe { Get
 pub fn is_shell(h: isize) -> bool { if h == 0 { return true } let mut c = [0u16; 64]; let n = unsafe { GetClassNameW(HWND(h as *mut c_void), &mut c) } as usize; matches!(String::from_utf16_lossy(&c[..n]).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") }
 
 /// Сегодняшняя дата по часам пользователя
+/// Час по местному времени
+pub fn hour() -> u16 { unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }.wHour }
 pub fn today() -> String { let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }; format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay) }
 
 // ---------- заряд Bluetooth ----------
@@ -390,6 +478,21 @@ mod quiet_tests {
             assert_eq!(fg(), game);
             let _ = DestroyWindow(w);
         }
+        // полный экран для чужого окна и возврат как было
+        let place = |h: isize| unsafe { let mut r = RECT::default(); let _ = GetWindowRect(HWND(h as *mut c_void), &mut r); (r.left, r.top, r.right, r.bottom) };
+        let was = place(game);
+        toggle_fullscreen(game); std::thread::sleep(Duration::from_millis(300));
+        assert!(covers(game) && looks_like_game(game));
+        toggle_fullscreen(game); std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(place(game), was);
+        // новое окно программы разворачивается само, старое не трогаем
+        let mut n = Command::new("notepad.exe").spawn().unwrap();
+        enlarge(vec![game], None, false);
+        std::thread::sleep(Duration::from_secs(5));
+        let other = fg();
+        assert_ne!(other, game); { assert!(unsafe { IsZoomed(HWND(other as *mut c_void)).as_bool() }, "{}", title(other)); }
+        assert_eq!(place(game), was);
+        let _ = n.kill(); let _ = n.wait(); focus(game); std::thread::sleep(Duration::from_millis(500));
         assert!(answers(game));
         assert!(suspend_call(g.id(), false) && !answers(game));
         assert!(suspend_call(g.id(), true) && answers(game));
@@ -401,6 +504,6 @@ mod quiet_tests {
             drop(s.stdin.take()); let _ = s.wait();
             assert!(answers(game), "сторож не разбудил");
         }
-        let _ = g.kill();
+        let _ = g.kill(); let _ = g.wait();
     }
 }

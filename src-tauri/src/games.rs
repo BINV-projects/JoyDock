@@ -1,7 +1,7 @@
 //! Библиотеки Steam, Epic Games и GOG, а также обои Wallpaper Engine
-use crate::sys::{read, shell_open};
+use crate::{library, sys::{read, shell_open}};
 use serde_json::{json, Value};
-use std::{fs, path::{Path, PathBuf}};
+use std::{collections::HashSet, fs, path::{Path, PathBuf}};
 use winreg::{enums::*, RegKey};
 
 /// Простой разбор формата Valve: пары «ключ — значение» с любой глубины
@@ -20,13 +20,13 @@ pub fn vdf(s: &str) -> Vec<(String, String)> {
     }
     out
 }
-fn val<'a>(v: &'a [(String, String)], k: &str) -> Option<&'a str> { v.iter().find(|p| p.0.eq_ignore_ascii_case(k)).map(|p| p.1.as_str()) }
+pub fn val<'a>(v: &'a [(String, String)], k: &str) -> Option<&'a str> { v.iter().find(|p| p.0.eq_ignore_ascii_case(k)).map(|p| p.1.as_str()) }
 
 pub fn steam_root() -> Option<PathBuf> {
     let p: String = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Valve\Steam").ok()?.get_value("SteamPath").ok()?;
     Some(PathBuf::from(p.replace('/', "\\")))
 }
-fn steam_libs() -> Vec<PathBuf> {
+pub fn steam_libs() -> Vec<PathBuf> {
     let Some(root) = steam_root() else { return vec![] };
     let mut l = vec![root.clone()];
     if let Some(t) = read(root.join("steamapps").join("libraryfolders.vdf")) {
@@ -36,9 +36,14 @@ fn steam_libs() -> Vec<PathBuf> {
 }
 
 /// Обложка: новые версии Steam кладут файлы в подпапки, старые — рядом
-fn steam_cover(root: &Path, id: &str) -> Option<PathBuf> {
+fn steam_cover(root: &Path, id: &str) -> Option<PathBuf> { steam_image(root, id, &["library_header.jpg", "header.jpg", "library_600x900.jpg"]) }
+/// Широкая картинка игры для фона загрузки
+pub fn steam_art(root: &Path, id: &str) -> String {
+    steam_image(root, id, &["library_hero.jpg"]).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_hero.jpg"))
+}
+fn steam_image(root: &Path, id: &str, names: &[&str]) -> Option<PathBuf> {
     let cache = root.join("appcache").join("librarycache");
-    for n in ["library_header.jpg", "header.jpg", "library_600x900.jpg"] {
+    for n in names {
         let old = cache.join(format!("{id}_{n}"));
         if old.is_file() { return Some(old) }
         let d = cache.join(id);
@@ -61,14 +66,15 @@ fn steam() -> Vec<Value> {
             if id == "228980" || id == "431960" || l.contains("redistributable") || l.starts_with("proton") || l.starts_with("steam linux runtime") || l == "steamvr" { continue }
             let ready = val(&v, "StateFlags").and_then(|s| s.parse::<u32>().ok()).is_some_and(|f| f & 4 != 0);
             out.push(json!({ "id": format!("steam:{id}"), "name": name, "source": "steam", "ready": ready, "dir": lib.join("steamapps").join("common").join(dir),
-                "cover": steam_cover(&root, id), "last": val(&v, "LastPlayed").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0), "run": format!("steam://rungameid/{id}") }));
+                "installed": true, "cover": steam_cover(&root, id).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/header.jpg")), "last": val(&v, "LastPlayed").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0), "run": format!("steam://rungameid/{id}") }));
         }
     }
     out
 }
 
+fn program_data() -> PathBuf { std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| r"C:\ProgramData".into()) }
 fn epic() -> Vec<Value> {
-    let base = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| r"C:\ProgramData".into());
+    let base = program_data();
     let mut out = vec![];
     for f in fs::read_dir(base.join(r"Epic\EpicGamesLauncher\Data\Manifests")).into_iter().flatten().flatten() {
         if f.path().extension().is_none_or(|e| e != "item") { continue }
@@ -78,7 +84,7 @@ fn epic() -> Vec<Value> {
         let (app, main) = (s("AppName"), s("MainGameAppName"));
         if !main.is_empty() && main != app { continue } // дополнения
         let dir = PathBuf::from(s("InstallLocation"));
-        out.push(json!({ "id": format!("epic:{app}"), "name": s("DisplayName"), "source": "epic", "ready": !j["bIsIncompleteInstall"].as_bool().unwrap_or(false), "exe": dir.join(s("LaunchExecutable")), "dir": dir, "last": 0,
+        out.push(json!({ "id": format!("epic:{app}"), "name": s("DisplayName"), "source": "epic", "installed": true, "ready": !j["bIsIncompleteInstall"].as_bool().unwrap_or(false), "exe": dir.join(s("LaunchExecutable")), "dir": dir, "last": 0,
             "run": format!("com.epicgames.launcher://apps/{}%3A{}%3A{app}?action=launch&silent=true", s("CatalogNamespace"), s("CatalogItemId")) }));
     }
     out
@@ -90,7 +96,7 @@ fn gog() -> Vec<Value> {
         let g = k.open_subkey_with_flags(&id, KEY_READ | KEY_WOW64_32KEY).ok()?;
         let s = |n: &str| g.get_value::<String, _>(n).unwrap_or_default();
         if !s("dependsOn").is_empty() || s("exe").is_empty() { return None }
-        Some(json!({ "id": format!("gog:{id}"), "name": s("gameName"), "source": "gog", "ready": Path::new(&s("exe")).is_file(), "dir": s("path"), "exe": s("exe"), "args": s("launchParam"), "last": 0, "run": s("exe") }))
+        Some(json!({ "id": format!("gog:{id}"), "name": s("gameName"), "source": "gog", "installed": true, "ready": Path::new(&s("exe")).is_file(), "dir": s("path"), "exe": s("exe"), "args": s("launchParam"), "last": 0, "run": s("exe") }))
     }).collect()
 }
 
@@ -98,38 +104,24 @@ pub fn list() -> Vec<Value> {
     let st = crate::config::get("stores");
     let on = |k: &str| st[k].as_bool().unwrap_or(true);
     let mut v = vec![];
-    if on("steam") { v.extend(steam()) }
-    if on("epic") { v.extend(epic()) }
-    if on("gog") { v.extend(gog()) }
+    // сначала установленные, затем остальное, что куплено
+    let ids = |l: &[Value], p: &str| -> HashSet<String> { l.iter().filter_map(|g| g["id"].as_str()?.strip_prefix(p).map(String::from)).collect() };
+    if on("steam") { let mut l = steam(); let have = ids(&l, "steam:").iter().filter_map(|i| i.parse().ok()).collect(); if let Some(r) = steam_root() { let soft = library::programs(&r, &have); for g in &mut l { if g["id"].as_str().and_then(|i| i.strip_prefix("steam:")?.parse().ok()).is_some_and(|i: u32| soft.contains(&i)) { g["app"] = true.into() } } } v.extend(l); if let Some(r) = steam_root() { v.extend(library::steam(&have, |id| steam_cover(&r, id))) } }
+    if on("epic") { let l = epic(); let have = ids(&l, "epic:"); v.extend(l); v.extend(library::epic(&program_data(), &have)) }
+    if on("gog") { let l = gog(); let have = ids(&l, "gog:"); v.extend(l); v.extend(library::gog(&program_data(), &have)) }
+    if on("other") { v.extend(library::others()) }
     let recent = crate::config::get("recent");
     for g in &mut v {
         let t = recent[g["id"].as_str().unwrap_or("")].as_u64().unwrap_or(0).max(g["last"].as_u64().unwrap_or(0));
         g["last"] = t.into();
     }
-    v.sort_by_key(|g| g["name"].as_str().unwrap_or("").to_lowercase());
+    v.sort_by_cached_key(|g| (g["installed"] == false, g["name"].as_str().unwrap_or("").to_lowercase()));
     v
 }
 
 pub fn launch(g: &Value) -> bool {
     let s = |k: &str| g[k].as_str().unwrap_or("");
-    shell_open(s("run"), s("args"), if s("source") == "gog" { s("dir") } else { "" })
-}
-
-/// Загрузки Steam. Epic и GOG ход загрузки другим программам не сообщают.
-pub fn downloads() -> Vec<Value> {
-    let mut out = vec![];
-    for lib in steam_libs() {
-        for f in fs::read_dir(lib.join("steamapps")).into_iter().flatten().flatten() {
-            let n = f.file_name().to_string_lossy().into_owned();
-            if !n.starts_with("appmanifest_") || !n.ends_with(".acf") { continue }
-            let Some(v) = read(f.path()).map(|t| vdf(&t)) else { continue };
-            let num = |k| val(&v, k).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-            let (all, done) = (num("BytesToDownload"), num("BytesDownloaded"));
-            if all == 0 || done >= all { continue }
-            out.push(json!({ "id": val(&v, "appid"), "name": val(&v, "name"), "done": done, "total": all, "paused": num("StateFlags") & 512 != 0 }));
-        }
-    }
-    out
+    shell_open(s("run"), s("args"), if s("source") == "gog" || s("id").starts_with("app:") { s("dir") } else { "" })
 }
 
 /// Браузеры, которые сами зарегистрировались в Windows

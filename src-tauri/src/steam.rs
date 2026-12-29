@@ -72,6 +72,23 @@ pub fn achievements(app: &str) -> Value {
     combine(app, &schema, file.and_then(|f| fs::read(f).ok()).and_then(|b| parse(&b)).as_ref())
 }
 
+/// Достижения Steam, полученные за год: сколько, в каких играх и какие последние
+pub fn year(from: i64, to: i64) -> Value {
+    let Some(dir) = steam_root().map(|r| r.join("appcache").join("stats")) else { return json!({ "n": 0, "games": [], "last": [] }) };
+    let apps: std::collections::BTreeSet<String> = fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| Some(f.file_name().to_string_lossy().strip_prefix("UserGameStatsSchema_")?.strip_suffix(".bin")?.to_string())).collect();
+    let (mut games, mut all) = (vec![], vec![]);
+    for a in apps {
+        let r = achievements(&a);
+        let got: Vec<&Value> = r["list"].as_array().into_iter().flatten().filter(|x| x["got"] == true && x["at"].as_i64().is_some_and(|t| t >= from && t < to)).collect();
+        if got.is_empty() { continue }
+        games.push(json!({ "id": format!("steam:{a}"), "n": got.len() }));
+        all.extend(got.into_iter().map(|x| { let mut x = x.clone(); x["app"] = format!("steam:{a}").into(); x }));
+    }
+    games.sort_by_key(|g| std::cmp::Reverse(g["n"].as_u64())); all.sort_by_key(|x| std::cmp::Reverse(x["at"].as_i64()));
+    let n = all.len(); all.truncate(12);
+    json!({ "n": n, "games": games, "last": all })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

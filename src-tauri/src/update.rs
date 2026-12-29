@@ -20,7 +20,14 @@ fn base(s: &str) -> Option<String> {
     let s = s.trim().trim_end_matches("latest.json").trim_end_matches('/');
     let s = if s.contains("://") { s.to_string() } else { format!("https://{s}") };
     let host = s.strip_prefix("https://")?.split('/').next()?;
-    (host.contains('.') && !s.contains([' ', '?', '#', '@'])).then_some(s)
+    if !host.contains('.') || s.contains([' ', '?', '#', '@']) { return None }
+    // любая ссылка на репозиторий или релиз GitHub ведёт к файлам последнего релиза
+    if host.eq_ignore_ascii_case("github.com") {
+        let mut p = s["https://".len()..].split('/').skip(1);
+        if let (Some(owner), Some(repo)) = (p.next().filter(|x| !x.is_empty()), p.next().filter(|x| !x.is_empty())) { return Some(format!("https://github.com/{owner}/{}/releases/latest/download", repo.trim_end_matches(".git"))) }
+        return None;
+    }
+    Some(s)
 }
 
 fn version(s: &str) -> Option<[u32; 3]> {
@@ -53,7 +60,9 @@ fn fetch(app: &AppHandle, url: &str) -> Result<Value, String> {
     let net = |e: ureq::Error| match e { ureq::Error::Status(404, _) => "На сервере нет latest.json или установщика".to_string(), ureq::Error::Status(c, _) => format!("Сервер обновлений ответил ошибкой {c}"), _ => "Нет связи с сервером обновлений".into() };
     let http = ureq::AgentBuilder::new().tls_connector(Arc::new(native_tls::TlsConnector::new().map_err(|e| e.to_string())?)).https_only(true).timeout_connect(Duration::from_secs(15)).timeout_read(Duration::from_secs(30))
         .user_agent(concat!("JoyDock/", env!("CARGO_PKG_VERSION"))).build();
-    let r: Value = http.get(&format!("{url}/latest.json")).call().map_err(net)?.into_json().map_err(|_| "Файл latest.json повреждён")?;
+    let r: Value = http.get(&format!("{url}/latest.json")).call().map_err(net)?.into_json().map_err(|_| "По этой ссылке нет файла latest.json. Проверьте адрес сервера обновлений")?;
+    // номер приложения Discord можно раздать всем через latest.json, без новой сборки
+    if let Some(d) = r["discord"].as_str().filter(|d| crate::discord::ok_id(d) && config::get("discordAuto") != *d) { if let Value::Object(p) = json!({ "discordAuto": d }) { config::patch(&p) } }
     let Some(f) = choose(&r, env!("CARGO_PKG_VERSION"))? else { return Ok(json!({ "status": "latest" })) };
 
     let res = http.get(&format!("{url}/JoyDock-Setup.exe")).call().map_err(net)?;
@@ -108,6 +117,10 @@ mod tests {
     #[test] fn only_https_servers() {
         assert_eq!(base("my.site/joydock/").as_deref(), Some("https://my.site/joydock"));
         assert_eq!(base("https://my.site/j/latest.json").as_deref(), Some("https://my.site/j"));
+        for l in ["github.com/a/B", "https://github.com/a/B/releases", "https://github.com/a/B/releases/tag/0.8.0", "https://github.com/a/B/releases/latest/download/latest.json", "https://github.com/a/B/releases/latest/download", "https://github.com/a/B.git"] {
+            assert_eq!(base(l).as_deref(), Some("https://github.com/a/B/releases/latest/download"), "{l}");
+        }
+        assert!(base("https://github.com/a").is_none());
         assert!(base("http://my.site").is_none() && base("").is_none() && base("https://a@b.c").is_none());
     }
 }

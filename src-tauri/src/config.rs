@@ -13,19 +13,21 @@ pub fn dir() -> PathBuf {
 
 fn defaults() -> Value {
     json!({
-        "accent": "#2563eb", "wall": "night", "wallFile": "", "wallKind": "",
+        "accent": "#2563eb", "wall": "night", "wallFile": "", "wallKind": "", "wallProject": "", "weKind": "", "weDesktop": false, "wallFit": "cover", "wallZoom": 100, "wallX": 50, "wallY": 50, "wallLight": 55, "bigApps": true,
         "intro": "dock", "introFile": "", "introSound": true, "introOn": true,
         "restOn": true, "restDelay": 10, "restKind": "deep", "restFile": "", "restMusic": true, "restVol": 60, "restBusy": true,
         "autostart": false, "tourDone": false, "light": true, "returnAfterGame": true, "autoUpdate": true, "updateUrl": "",
-        "lang": "", "aiProvider": "", "aiModel": "gemma3:4b", "overlayOn": true, "freeze": {}, "shotDir": "", "videoDir": "", "dirByGame": false, "musicDir": "", "musicApps": [], "shareKeys": true, "hud": "game", "hudCorner": "tl", "hudSize": 100, "hudOpacity": 90,
+        "lang": "", "aiProvider": "", "aiModel": "gemma3:4b", "aiModels": {}, "aiUrl": "", "overlayOn": true, "freeze": {}, "shotDir": "", "videoDir": "", "dirByGame": false, "musicDir": "", "musicApps": [], "shareKeys": true, "hud": "game", "hudCorner": "tl", "hudSize": 100, "hudOpacity": 90,
         "recFps": 60, "recQuality": "mid", "recAudio": true, "recMic": false, "musicVol": 70,
         "city": null, "units": "c", "cityTime": false, "tzOffset": null,
-        "deadzone": 12, "smooth": 50, "fav": {}, "players": {}, "stats": {}, "days": {}, "counts": {}, "ach": {}, "cursor": 100, "accel": 40, "scroll": 100,
+        "deadzone": 12, "smooth": 50, "fav": {}, "players": {}, "stats": {}, "days": {}, "counts": {}, "ach": {}, "dpi": 800, "aimBtn": true, "aimForce": 60, "aimGames": {}, "padOff": {}, "aimSens": 100, "accel": 40, "scroll": 100,
         "gyroMouse": false, "gyroGames": false, "gyroSens": 100, "gyroInvert": false,
-        "vibLow": 80, "vibHigh": 50, "uiVibration": true,
-        "stores": { "steam": true, "epic": true, "gog": true },
-        "map": { "0": "left", "1": "back", "2": "keyboard", "3": "right", "4": "prevwin", "5": "nextwin", "6": "precise", "7": "left",
+        "vibLow": 80, "vibHigh": 50, "uiVibration": true, "navVib": true, "uiSounds": true, "uiVol": 50, "menuMusic": false, "menuKind": "dawn", "menuFile": "", "menuVol": 25,
+        "years": {}, "hours": {}, "yearSeen": 0, "yearSnd": 70, "frNote": false, "friendsX": [], "widOn": true, "widAlpha": 70, "widgets": [["gstat", "m"], ["ach", "m"], ["ai", "l"], ["music", "m"], ["quick", "m"]],
+        "stores": { "steam": true, "epic": true, "gog": true, "other": true },
+        "map": { "17": "nexttab", "18": "prevtab", "0": "left", "1": "back", "2": "keyboard", "3": "right", "4": "prevwin", "5": "nextwin", "6": "precise", "7": "left",
                  "8": "start", "9": "enter", "10": "middle", "11": "taskview", "12": "up", "13": "down", "14": "arrowleft", "15": "arrowright" },
+        "boost": true, "playOn": true, "play": {}, "playTold": {}, "ext": {}, "extGame": {}, "arc": {}, "arcAuto": false, "arcLv": 0, "arcGyro": true, "arcSound": 60, "lookSens": 100, "powerWas": "", "discordId": "", "discordAuto": "", "discordRpc": true, "discordGame": true, "voice": true, "voiceCorner": "tl", "voiceTalk": false,
         "recent": {}, "extraApps": [], "padMappings": []
     })
 }

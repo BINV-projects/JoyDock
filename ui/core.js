@@ -33,7 +33,7 @@ const Nav = {
     const l = this.items(); if (!l.length) return;
     if (!this.cur || !this.cur.isConnected || !this.root().contains(this.cur)) return this.focus(l.find((e) => e.hasAttribute('data-first')) || l[0]);
     const c = this.cur;
-    if (c.type === 'range' && (d === 'left' || d === 'right')) { const s = (c.max - c.min) / 20; c.value = +c.value + (d === 'right' ? s : -s); c.dispatchEvent(new Event('input', { bubbles: true })); return; }
+    if (c.type === 'range' && (d === 'left' || d === 'right')) { const s = +c.dataset.step || (c.max - c.min) / 20; c.value = +c.value + (d === 'right' ? s : -s); c.dispatchEvent(new Event('input', { bubbles: true })); if (this.onMove) this.onMove(); return; }
     const a = c.getBoundingClientRect(), hz = d === 'left' || d === 'right'; let best = null, bs = 1e9;
     for (const e of l) {
       if (e === c) continue; const b = e.getBoundingClientRect();
@@ -44,7 +44,7 @@ const Nav = {
       if (hz && over <= 0) continue; if (!hz && gap < 0 && over <= 0) continue;
       const s = Math.max(0, gap) + side * 0.35 + (over > 0 ? 0 : 60 + side); if (s < bs) { bs = s; best = e; }
     }
-    if (best) this.focus(best);
+    if (best) { this.focus(best); if (this.onMove) this.onMove(); }
   },
   frame(p) {
     const old = this.prev; this.prev = p; this.state = p; if (this.onFrame) this.onFrame(p);
@@ -53,8 +53,9 @@ const Nav = {
     const L = this.dir ? 0.4 : 0.6, d = b[12] || (!m && y < -L) ? 'up' : b[13] || (!m && y > L) ? 'down' : b[14] || (m && x < -L) ? 'left' : b[15] || (m && x > L) ? 'right' : '';
     if (d !== this.dir) { this.dir = d; if (d && !(this.onButton && this.onButton('dir', d))) { this.move(d); this.rep = performance.now() + 380; this.held = 0; } }
     b.forEach((v, i) => { if (v && !(old && old.b[i]) && i < 12) this.press(i); });
+    const e = p.e || [], oe = (old && old.e) || []; [5, 4, 5, 4].forEach((b2, i) => { if (e[i] && !oe[i]) this.press(b2); });
   },
-  press(i) { if (this.onButton && this.onButton(i)) return; if (i === 0 && this.cur && this.cur.isConnected) { if (this.cur.type === 'text' && window.openKb) window.openKb(this.cur); else this.cur.click(); } },
+  press(i) { if (this.onButton && this.onButton(i)) return; if (i === 0 && this.cur && this.cur.isConnected) { if (this.cur.type === 'text' && window.openKb) window.openKb(this.cur); else { if (this.onPress) this.onPress(); this.cur.click(); } } },
   start() {
     on('pad', (p) => this.frame(p)); on('pad-reset', () => { this.prev = null; this.dir = ''; });
     setInterval(() => { if (this.dir && !this.paused() && performance.now() > this.rep) { this.fast = true; this.move(this.dir); this.fast = false; this.rep = performance.now() + Math.max(38, 120 - 9 * this.held++); } }, 30);

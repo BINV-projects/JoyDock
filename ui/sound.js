@@ -48,6 +48,20 @@
     note(c, out, 33, t, 1.2, 0.2, 1.6, 0.14); [57, 64, 69, 73].forEach(function (m) { note(c, out, m, t + 1.25, 0.03, 0.4, 2.6, 0.05, 'triangle'); });
   }
 
+  /* Звуки меню: короткие мягкие тоны, у каждого действия свой */
+  var last = 0;
+  function ui(kind, vol) {
+    var c = ac(); if (!c || !vol) return; var t = c.currentTime + 0.005; if (kind === 'move' && t - last < 0.045) return; last = t;
+    var out = c.createGain(), lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = kind === 'move' ? 2600 : 4200; out.gain.value = vol; lp.connect(out); out.connect(c.destination);
+    function tone(f1, f2, at, len, v, type) { var o = c.createOscillator(), g = c.createGain(); o.type = type || 'sine'; o.frequency.setValueAtTime(f1, t + at); o.frequency.exponentialRampToValueAtTime(f2, t + at + len); g.gain.setValueAtTime(0.0001, t + at); g.gain.linearRampToValueAtTime(v, t + at + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, t + at + len); o.connect(g); g.connect(lp); o.start(t + at); o.stop(t + at + len + 0.02); }
+    if (kind === 'move') { tone(620, 560, 0, 0.07, 0.16); tone(1240, 1120, 0, 0.035, 0.05, 'triangle'); }
+    else if (kind === 'ok') { tone(hz(72), hz(72), 0, 0.11, 0.17); tone(hz(79), hz(79), 0.055, 0.2, 0.17); }
+    else if (kind === 'back') { tone(hz(74), hz(72), 0, 0.1, 0.15); tone(hz(67), hz(66), 0.05, 0.17, 0.15); }
+    else if (kind === 'tab') { tone(hz(64), hz(71), 0, 0.16, 0.15, 'triangle'); tone(hz(83), hz(83), 0.05, 0.12, 0.05); }
+    else if (kind === 'start') { [60, 67, 72, 79].forEach(function (m, i) { tone(hz(m), hz(m), i * 0.07, 0.5, 0.13); }); }
+    setTimeout(function () { out.disconnect(); }, 1200);
+  }
+
   var walls = [
     { id: 'night', name: 'Ночь', kind: 'Статичные', css: 'linear-gradient(#08080c, #08080c)' },
     { id: 'horizon', name: 'Горизонт', kind: 'Статичные', css: 'radial-gradient(120% 60% at 50% 115%, #1d4ed8 0%, #172554 38%, #08080c 72%)' },
@@ -56,5 +70,5 @@
     { id: 'dunes', name: 'Дюны', kind: 'Статичные', css: 'radial-gradient(70% 45% at 20% 105%, #3b2a1a 0%, #3b2a1a 98%, transparent 100%), radial-gradient(80% 50% at 85% 112%, #573a1e 0%, #573a1e 98%, transparent 100%), linear-gradient(#0d0f18, #2b2230)' },
     { id: 'grid', name: 'Сетка', kind: 'Статичные', css: 'repeating-linear-gradient(0deg, rgba(148,163,184,.09) 0 1px, transparent 1px 48px), repeating-linear-gradient(90deg, rgba(148,163,184,.09) 0 1px, transparent 1px 48px), linear-gradient(#0a0d14, #0a0d14)' }
   ];
-  window.Sound = { ambient: ambient, chime: chime, walls: walls };
+  window.Sound = { ambient: ambient, chime: chime, ui: ui, walls: walls };
 })();

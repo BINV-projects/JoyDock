@@ -1,16 +1,24 @@
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod ai;
+mod boost;
+mod discord;
+mod downloads;
 mod i18n;
 mod audio;
 mod capture;
 mod config;
+mod engine;
+mod friends;
 mod games;
 mod hud;
 mod input;
+mod library;
 mod live;
 mod music;
 mod pad;
+mod play;
+mod snap;
 mod steam;
 mod sys;
 mod update;
@@ -29,20 +37,24 @@ static APPS: Mutex<Option<(Instant, Vec<Value>)>> = Mutex::new(None);
 static GAMES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 
 // ---------- окна ----------
+static PAGE: Mutex<Option<String>> = Mutex::new(None);
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
         if let Ok(h) = w.hwnd() { sys::focus(h.0 as isize) }
         let _ = w.set_focus();
+        engine::under();
         return;
     }
     if BUILDING.swap(true, Relaxed) { return }
     let app = app.clone();
     std::thread::spawn(move || {
         let url = if BOOTED.swap(true, Relaxed) { "index.html" } else { "index.html#boot" };
-        match WebviewWindowBuilder::new(&app, "main", WebviewUrl::App(url.into())).title("JoyDock").inner_size(1280.0, 720.0).decorations(false).fullscreen(true).additional_browser_args(BROWSER).background_color(Color(8, 8, 12, 255)).build() {
-            Ok(w) => { if let Ok(h) = w.hwnd() { pad::MAIN.store(h.0 as isize, Relaxed); sys::focus(h.0 as isize) } }
+        let glass = engine::wanted(); // сквозь прозрачное окно видны живые обои
+        let url = if let Some(p) = PAGE.lock().ok().and_then(|mut p| p.take()) { p } else { url.to_string() };
+        match WebviewWindowBuilder::new(&app, "main", WebviewUrl::App(url.into())).title("JoyDock").inner_size(1280.0, 720.0).decorations(false).fullscreen(true).shadow(false).transparent(glass).additional_browser_args(BROWSER).background_color(if glass { Color(0, 0, 0, 0) } else { Color(8, 8, 12, 255) }).build() {
+            Ok(w) => { if let Ok(h) = w.hwnd() { pad::MAIN.store(h.0 as isize, Relaxed); sys::focus(h.0 as isize) } if glass { engine::play(&app) } }
             Err(e) => no_webview(&e.to_string()),
         }
         BUILDING.store(false, Relaxed);
@@ -62,7 +74,7 @@ pub fn summon(app: &AppHandle) {
     if web { return close_web(app) }
     if pad::OVERLAY.load(Relaxed) != 0 { return close_overlay(app) }
     let h = sys::fg();
-    if config::on("overlayOn") && !sys::is_shell(h) && sys::hwnd_pid(h) != std::process::id() { open_overlay(app) } else { go_home(app) }
+    if config::on("overlayOn") && !sys::is_shell(h) && h != pad::MAIN.load(Relaxed) { open_overlay(app) } else { go_home(app) }
 }
 
 /// Главное окно. Игра уходит в фон, а не закрывается.
@@ -174,26 +186,37 @@ pub fn keyboard(app: &AppHandle, open: bool) {
 #[tauri::command] fn lang() -> &'static str { i18n::lang() }
 #[tauri::command(async)] fn ai_state() -> Value { ai::state() }
 #[tauri::command(async)] fn ai_ask(messages: Vec<Value>) -> Result<Option<String>, String> { ai::ask(&messages) }
-#[tauri::command(async)] fn ai_key(set: bool) -> Result<(), String> { if set { ai::save_key(&sys::clipboard().unwrap_or_default()) } else { ai::drop_key(); Ok(()) } }
+#[tauri::command(async)] fn ai_key(set: bool) -> Result<(), String> { if set { ai::save_key(&sys::clipboard().unwrap_or_default()).map(|_| ()) } else { ai::drop_key(); Ok(()) } }
+#[tauri::command(async)] fn ai_check() -> Result<(), String> { ai::check() }
+#[tauri::command(async)] fn ai_models() -> Result<Vec<String>, String> { ai::models() }
+#[tauri::command(async)] fn ai_model(id: String) { ai::set_model(&id) }
+#[tauri::command(async)] fn ai_site(app: AppHandle) -> bool { let Some(u) = ai::site() else { return false }; close_overlay(&app); sys::shell_open(u, "", "") }
 #[tauri::command] fn gifts() -> Vec<Value> { ai::gifts() }
 #[tauri::command(async)] fn open_gift(app: AppHandle, i: usize) -> bool { let Some(u) = ai::gifts().get(i).and_then(|g| g["url"].as_str().map(String::from)) else { return false }; close_overlay(&app); sys::shell_open(&u, "", "") }
 #[tauri::command(async)] fn set_settings(app: AppHandle, patch: Map<String, Value>) -> Result<(), String> {
     if let Some(on) = patch.get("autostart").and_then(|v| v.as_bool()) { sys::autostart(on).map_err(|e| format!("Не удалось изменить автозапуск: {e}"))? }
     config::patch(&patch);
+    if patch.contains_key("padOff") || patch.contains_key("play") || patch.contains_key("playOn") { pad::RECHECK.store(true, Relaxed) }
     if patch.contains_key("musicVol") { music::volume() }
-    for k in ["wallFile", "introFile", "restFile"] { if let Some(p) = patch.get(k).and_then(|v| v.as_str()) { allow(&app, p) } }
+    for k in ["wallFile", "introFile", "restFile", "menuFile"] { if let Some(p) = patch.get(k).and_then(|v| v.as_str()) { allow(&app, p) } }
     Ok(())
 }
 fn allow(app: &AppHandle, p: &str) { if !p.is_empty() { let _ = app.asset_protocol_scope().allow_file(p); } }
 
 #[tauri::command(async)] fn games(app: AppHandle) -> Vec<Value> {
     let v = games::list();
-    for g in &v { if let Some(c) = g["cover"].as_str() { allow(&app, c) } }
+    for g in &v { if let Some(c) = g["cover"].as_str().filter(|c| !c.starts_with("https://")) { allow(&app, c) } }
     if let Ok(mut g) = GAMES.lock() { *g = v.clone() }
     v
 }
 #[tauri::command(async)] fn launch_game(app: AppHandle, id: String) -> Result<(), String> {
     let g = GAMES.lock().map_err(|e| e.to_string())?.iter().find(|g| g["id"] == id.as_str()).cloned().ok_or("Игра не найдена")?;
+    if g["installed"] == false {
+        // установкой занимается сам магазин: он спросит папку и покажет размер
+        if !games::launch(&g) { return Err("Программа магазина не установлена".into()) }
+        if let Some(w) = app.get_webview_window("main") { let _ = w.minimize(); }
+        return Ok(());
+    }
     // уже запущена: просто возвращаемся в неё
     if pad::runs().iter().any(|r| r.id == id && r.seen) { return resume_game(app, id) }
     if let Ok(mut r) = pad::RUNS.lock() { r.retain(|r| r.id != id) }
@@ -222,8 +245,10 @@ fn cached_apps() -> Vec<Value> {
 }
 #[tauri::command(async)] fn icon(id: String, file: bool, size: Option<i32>) -> Option<String> { sys::icon(&if file { id } else { format!("shell:AppsFolder\\{id}") }, size.unwrap_or(64).clamp(16, 256)) }
 #[tauri::command(async)] fn open_app(app: AppHandle, id: String, file: bool) -> Result<(), String> {
+    let before = sys::all_windows();
     let ok = if file { let d = PathBuf::from(&id); sys::shell_open(&id, "", &d.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()) } else { sys::shell_open(&format!("shell:AppsFolder\\{id}"), "", "") };
     if !ok { return Err("Windows не смогла открыть программу".into()) }
+    if config::on("bigApps") { let web = games::browsers().iter().any(|b| b["id"] == id.as_str()); sys::enlarge(before, file.then(|| PathBuf::from(&id)), web) }
     if let Some(w) = app.get_webview_window("main") { let _ = w.minimize(); }
     Ok(())
 }
@@ -231,7 +256,7 @@ fn cached_apps() -> Vec<Value> {
 #[tauri::command(async)] fn focus_window(app: AppHandle, id: String) { if let Ok(h) = id.parse() { if let Some(w) = app.get_webview_window("main") { let _ = w.minimize(); } sys::focus(h) } }
 #[tauri::command(async)] fn close_window(id: String) { if let Ok(h) = id.parse() { sys::close_window(h) } }
 #[tauri::command] fn to_desktop(app: AppHandle) { if let Some(w) = app.get_webview_window("main") { let _ = w.minimize(); } }
-#[tauri::command(async)] fn quit(app: AppHandle) { sys::thaw(); capture::stop(true); app.exit(0) }
+#[tauri::command(async)] fn quit(app: AppHandle) { engine::stop(); boost::off(); sys::thaw(); capture::stop(true); app.exit(0) }
 #[tauri::command(async)] fn power(what: String) { sys::power(&what) }
 #[tauri::command(async)] fn windows_settings(page: String) -> bool { page.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && sys::shell_open(&format!("ms-settings:{page}"), "", "") }
 
@@ -296,11 +321,36 @@ fn run_dir(id: &str) -> Result<PathBuf, String> { pad::runs().into_iter().find(|
     let h = pad::subject();
     let p = sys::pid_path(sys::hwnd_pid(h));
     let g = p.as_ref().and_then(|p| pad::runs().into_iter().find(|r| sys::inside(p, &r.dir)));
-    json!({ "frozen": sys::frozen(), "game": g.map(|r| json!({ "id": r.id, "name": r.name, "minutes": r.secs / 60 })), "title": sys::title(h) })
+    let exe = pad::exe_name(h);
+    json!({ "frozen": sys::frozen(), "ownPad": pad::own_pad(&exe), "exe": exe, "game": g.map(|r| json!({ "id": r.id, "name": r.name, "minutes": r.secs / 60 })), "title": sys::title(h) })
 }
 #[tauri::command(async)] fn overlay_close(app: AppHandle) { close_overlay(&app) }
 #[tauri::command(async)] fn overlay_home(app: AppHandle) { go_home(&app) }
-#[tauri::command(async)] fn overlay_end(app: AppHandle) { let h = pad::subject(); close_overlay(&app); sys::thaw(); sys::close_window(h) }
+#[tauri::command(async)] fn overlay_exit(app: AppHandle) {
+    // закрываем игру или программу и возвращаемся в JoyDock, как только её окна исчезнут
+    let (h, run) = (pad::subject(), run_under());
+    close_overlay(&app);
+    sys::thaw();
+    let open = move || match &run { Some(r) => sys::game_windows(&r.dir), None => if sys::alive(h) { vec![h] } else { vec![] } };
+    for w in open() { sys::close_window(w) }
+    std::thread::spawn(move || {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(12) { std::thread::sleep(Duration::from_millis(150)); if open().is_empty() { return show_main(&app) } }
+        hud::toast("Программа не закрылась. Возможно, она ждёт вашего ответа");
+    });
+}
+#[tauri::command(async)] fn overlay_full(app: AppHandle) { let h = pad::subject(); close_overlay(&app); sys::toggle_fullscreen(h) }
+#[tauri::command(async)] fn remake(app: AppHandle, page: String) {
+    // прозрачность окна задаётся один раз при создании, поэтому для живых обоев окно открывается заново
+    if !page.chars().all(|c| c.is_ascii_alphanumeric()) { return }
+    if let Ok(mut p) = PAGE.lock() { *p = Some(format!("index.html#{page}")) }
+    pad::MAIN.store(0, Relaxed);
+    if let Some(w) = app.get_webview_window("main") { let _ = w.destroy(); }
+    std::thread::sleep(Duration::from_millis(250));
+    show_main(&app);
+}
+#[tauri::command(async)] fn we_play(app: AppHandle) { engine::play(&app) }
+#[tauri::command(async)] fn open_discord(app: AppHandle) -> bool { let ok = sys::shell_open("https://discord.gg/tZ6eFv23Uf", "", ""); if ok { if let Some(w) = app.get_webview_window("main") { let _ = w.minimize(); } } ok }
 
 /// Прямоугольник задаёт сама страница оверлея, в долях экрана
 #[tauri::command(async)] fn web_open(app: AppHandle, url: String, x: f64, y: f64, w: f64, h: f64) -> Result<(), String> {
@@ -331,6 +381,10 @@ fn run_dir(id: &str) -> Result<PathBuf, String> { pad::runs().into_iter().find(|
     match what.as_str() { "back" => { let _ = w.eval("history.back()"); } "reload" => { let _ = w.reload(); } _ => close_web(&app) }
 }
 
+#[tauri::command(async)] fn steam_time() -> Value { library::steam_time() }
+#[tauri::command(async)] fn year_ach(from: i64, to: i64) -> Value { steam::year(from, to) }
+#[tauri::command(async)] fn friends(app: AppHandle) -> Value { let v = friends::list(); for f in v["list"].as_array().into_iter().flatten() { allow(&app, f["pic"].as_str().unwrap_or("")) } v }
+#[tauri::command(async)] fn friend_open(which: String, id: String) -> bool { friends::open(&which, &id) }
 #[tauri::command(async)] fn steam_ach(app: String) -> Value { steam::achievements(&app) }
 #[tauri::command(async)] fn music_list() -> Vec<Value> { music::list() }
 #[tauri::command(async)] fn music_play(path: String) -> Result<(), String> { music::play(path) }
@@ -339,7 +393,18 @@ fn run_dir(id: &str) -> Result<PathBuf, String> { pad::runs().into_iter().find(|
 #[tauri::command(async)] fn city_search(name: String, country: String) -> Result<Vec<Value>, String> { weather::cities(&name, &country) }
 
 #[tauri::command(async)] fn browsers() -> Vec<Value> { games::browsers() }
-#[tauri::command(async)] fn downloads() -> Vec<Value> { games::downloads() }
+#[tauri::command] fn pad_arcade(on: bool) { pad::ARCADE.store(on, Relaxed) }
+#[tauri::command] fn ext_learn(slot: isize) { pad::LEARN.store(slot, Relaxed) }
+#[tauri::command(async)] fn play_info(id: String) -> Value {
+    let known = GAMES.lock().ok().and_then(|g| g.iter().find(|g| g["id"] == id.as_str()).and_then(|g| g["dir"].as_str().map(PathBuf::from)));
+    let dir = known.or_else(|| pad::runs().into_iter().find(|r| r.id == id).map(|r| r.dir)).unwrap_or_default();
+    play::info(&id, &dir)
+}
+#[tauri::command(async)] fn discord_state() -> Value { discord::state() }
+#[tauri::command] fn discord_login(on: bool) { if on { discord::login() } else { discord::logout() } }
+#[tauri::command(async)] fn discord_paste() -> Result<(), String> { discord::paste() }
+#[tauri::command(async)] fn discord_portal() -> bool { sys::shell_open("https://discord.com/developers/applications", "", "") }
+#[tauri::command(async)] fn downloads(app: AppHandle) -> Vec<Value> { let v = downloads::list(); for d in &v { if let Some(p) = d["art"].as_str().filter(|p| !p.starts_with("https://")) { allow(&app, p) } } v }
 #[tauri::command(async)] fn media(known: String) -> Value { live::media(known) }
 #[tauri::command(async)] fn media_key(key: String) { live::control(&key) }
 #[tauri::command(async)] fn music_app(app: AppHandle, id: String, file: bool) -> Result<(), String> {
@@ -400,15 +465,19 @@ fn run_dir(id: &str) -> Result<PathBuf, String> { pad::runs().into_iter().find(|
     if which == "close" { return Ok(()) }
     let m = app.primary_monitor().ok().flatten().ok_or("Экран не найден")?;
     let (k, s, p) = (m.scale_factor(), m.size(), m.position());
-    let (w, h) = (s.width as f64 / k, s.height as f64 / k);
+    let mut last = 0;
     let both = which == "both";
     for (i, (n, u)) in [("youtube", "https://www.youtube.com/"), ("twitch", "https://www.twitch.tv/")].into_iter().enumerate() {
         if !both && which != n { continue }
-        let x = p.x as f64 / k + if both && i == 1 { w / 2.0 } else { 0.0 };
-        WebviewWindowBuilder::new(&app, format!("video-{n}"), WebviewUrl::External(u.parse().map_err(|_| "адрес")?)).title(if i == 0 { "YouTube" } else { "Twitch" })
-            .decorations(false).inner_size(if both { w / 2.0 } else { w }, h).position(x, p.y as f64 / k).additional_browser_args(BROWSER).background_color(Color(8, 8, 12, 255)).build().map_err(|e| e.to_string())?;
+        let v = WebviewWindowBuilder::new(&app, format!("video-{n}"), WebviewUrl::External(u.parse().map_err(|_| "адрес")?)).title(if i == 0 { "YouTube" } else { "Twitch" })
+            // без тени: из-за неё Windows оставляла невидимую рамку, и окно не доходило до края экрана
+            .decorations(false).shadow(false).resizable(false).fullscreen(!both).position(p.x as f64 / k, p.y as f64 / k).additional_browser_args(BROWSER).background_color(Color(8, 8, 12, 255)).build().map_err(|e| e.to_string())?;
+        let (l, half) = (p.x, (s.width / 2) as i32);
+        let r = windows::Win32::Foundation::RECT { left: if both && i == 1 { l + half } else { l }, top: p.y, right: if both && i == 0 { l + half } else { l + s.width as i32 }, bottom: p.y + s.height as i32 };
+        if let Ok(h) = v.hwnd() { sys::cover(h.0 as isize, r); last = h.0 as isize }
     }
     if let Some(w) = app.get_webview_window("main") { let _ = w.minimize(); }
+    if last != 0 { sys::focus(last) }
     Ok(())
 }
 
@@ -417,7 +486,11 @@ fn count_time(id: &str, sec: u64) {
     let (st, day) = (config::get("stats"), sys::today());
     let old = |k: &str| st[id][k].as_u64().unwrap_or(0);
     let d = config::get("days")[&day].as_u64().unwrap_or(0);
-    if let Value::Object(p) = json!({ "stats": { id: { "sec": old("sec") + sec, "n": old("n") + 1 } }, "days": { day: d + sec } }) { config::patch(&p) }
+    // для итогов года: по каждой игре и по часам суток, отдельно за каждый год
+    let (y, h) = (day[..4].to_string(), sys::hour().to_string());
+    let (ys, hs) = (config::get("years"), config::get("hours"));
+    let was = |k: &str| ys[&y][id][k].as_u64().unwrap_or(0);
+    if let Value::Object(p) = json!({ "stats": { id: { "sec": old("sec") + sec, "n": old("n") + 1 } }, "days": { &day: d + sec }, "years": { &y: { id: { "sec": was("sec") + sec, "n": was("n") + 1 } } }, "hours": { &y: { &h: hs[&y][&h].as_u64().unwrap_or(0) + sec } } }) { config::patch(&p) }
 }
 
 /// Следит за процессами игр: считает время, замечает запуск мимо JoyDock и возвращает меню, когда игра закрылась
@@ -427,14 +500,14 @@ fn watch_game(app: AppHandle) {
         std::thread::sleep(Duration::from_secs(3));
         tick += 1;
         let look = tick % 4 == 0;
-        if !look && pad::runs().is_empty() { continue }
+        if !look && pad::runs().is_empty() { boost::sync(None); continue }
         let procs: Vec<PathBuf> = sys::processes().into_iter().filter_map(sys::pid_path).collect();
         let front = sys::pid_path(sys::hwnd_pid(sys::fg()));
         let known = GAMES.lock().map(|g| g.clone()).unwrap_or_default();
         let (mut changed, mut ended) = (false, vec![]);
         if let Ok(mut r) = pad::RUNS.lock() {
             if look {
-                for g in &known {
+                for g in known.iter().filter(|g| g["installed"] != false) {
                     let (id, dir) = (g["id"].as_str().unwrap_or(""), PathBuf::from(g["dir"].as_str().unwrap_or("")));
                     if !r.iter().any(|x| x.id == id) && procs.iter().any(|p| sys::inside(p, &dir)) { r.push(run_of(g)) }
                 }
@@ -451,6 +524,8 @@ fn watch_game(app: AppHandle) {
                 !gone
             });
         }
+        for r in pad::runs() { if r.seen { play::learn(&r.id, &r.dir); if r.front && r.secs >= 9 { play::hint(&r.id) } } }
+        boost::sync(pad::runs().iter().find(|r| r.seen && r.front));
         for x in &ended { count_time(&x.id, x.secs) }
         if changed { let _ = app.emit("running", running()); }
         if ended.iter().any(|x| x.front) && config::on("returnAfterGame") { show_main(&app) }
@@ -464,7 +539,7 @@ fn run_of(g: &Value) -> pad::Run {
 /// JoyDock.exe --selftest файл.json: что программа видит в системе. Удобно приложить к сообщению об ошибке.
 fn selftest(out: &str) {
     let we = games::wallpapers();
-    let r = json!({ "version": env!("CARGO_PKG_VERSION"), "games": games::list(), "browsers": games::browsers(), "downloads": games::downloads(), "media": live::media(String::new()), "apps": sys::apps(), "windows": sys::windows_list(), "mixer": audio::state(), "bluetooth": sys::bluetooth(),
+    let r = json!({ "version": env!("CARGO_PKG_VERSION"), "games": games::list(), "browsers": games::browsers(), "downloads": downloads::list(), "media": live::media(String::new()), "apps": sys::apps(), "windows": sys::windows_list(), "mixer": audio::state(), "bluetooth": sys::bluetooth(),
         "wallpaperEngine": we["exe"], "wallpapers": we["items"].as_array().map(|a| a.len()), "idleMs": sys::idle_ms(), "processes": sys::processes().len(), "icon": sys::icon(&std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), 64).map(|s| s.len()), "settings": config::all() });
     let _ = std::fs::write(out, serde_json::to_string_pretty(&r).unwrap_or_default());
 }
@@ -472,19 +547,20 @@ fn selftest(out: &str) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|a| a == "--selftest") { return selftest(args.get(2).map(String::as_str).unwrap_or("joydock-selftest.json")) }
+    if args.get(1).is_some_and(|a| a == "--friends") { return friends::child(args.get(2).map(String::as_str).unwrap_or("joydock-friends.json")) }
     if args.get(1).is_some_and(|a| a == "--guard") { return sys::guard(args.get(2).and_then(|p| p.parse().ok()).unwrap_or(0)) }
     if args.get(1).is_some_and(|a| a == "--capturetest") { let _ = std::fs::write(args.get(2).map(String::as_str).unwrap_or("joydock-capture.json"), serde_json::to_string_pretty(&capture::test()).unwrap_or_default()); return }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![settings, lang, ai_state, ai_ask, ai_key, gifts, open_gift, set_settings, games, launch_game, apps, icon, open_app, windows, focus_window, close_window, to_desktop, quit, power, windows_settings, mixer, set_volume, set_output,
-            devices, rumble, gyro_calibrate, pad_test, add_mapping, idle, type_text, press, close_keyboard, wallpapers, wallpaper_engine, desktop_wallpaper, open_video, screenshot, record, rec_state, gallery, gallery_delete, gallery_show, overlay_info, overlay_close, overlay_home, overlay_end, web_open, web_do, steam_ach, music_app, set_freeze, dir_ok, dirs, music_list, music_play, music_stop, weather, city_search, running, resume_game, close_game, browsers, downloads, media, media_key, party_info, open_store, web_search, update_state, update_check, update_install])
+        .invoke_handler(tauri::generate_handler![friends, friend_open, year_ach, steam_time, pad_arcade, ext_learn, play_info, discord_state, discord_login, discord_paste, discord_portal, settings, lang, ai_state, ai_ask, ai_key, ai_check, ai_models, ai_model, ai_site, gifts, open_gift, set_settings, games, launch_game, apps, icon, open_app, windows, focus_window, close_window, to_desktop, quit, power, windows_settings, mixer, set_volume, set_output,
+            devices, rumble, gyro_calibrate, pad_test, add_mapping, idle, type_text, press, close_keyboard, wallpapers, wallpaper_engine, desktop_wallpaper, open_video, screenshot, record, rec_state, gallery, gallery_delete, gallery_show, overlay_info, overlay_close, overlay_home, overlay_exit, overlay_full, remake, we_play, open_discord, web_open, web_do, steam_ach, music_app, set_freeze, dir_ok, dirs, music_list, music_play, music_stop, weather, city_search, running, resume_game, close_game, browsers, downloads, media, media_key, party_info, open_store, web_search, update_state, update_check, update_install])
         .setup(|app| {
             let h = app.handle().clone();
-            for k in ["wallFile", "introFile", "restFile"] { allow(&h, config::get(k).as_str().unwrap_or("")) }
+            for k in ["wallFile", "introFile", "restFile", "menuFile"] { allow(&h, config::get(k).as_str().unwrap_or("")) }
             let menu = Menu::with_items(app, &[&MenuItem::with_id(app, "open", i18n::tr("Открыть JoyDock"), true, None::<&str>)?, &MenuItem::with_id(app, "quit", i18n::tr("Выход"), true, None::<&str>)?])?;
             let mut tray = TrayIconBuilder::new().tooltip("JoyDock").menu(&menu).show_menu_on_left_click(false)
-                .on_menu_event(|a, e| match e.id.as_ref() { "open" => show_main(a), "quit" => { let a = a.clone(); std::thread::spawn(move || { sys::thaw(); capture::stop(true); a.exit(0) }); }, _ => {} })
+                .on_menu_event(|a, e| match e.id.as_ref() { "open" => show_main(a), "quit" => { let a = a.clone(); std::thread::spawn(move || { engine::stop(); boost::off(); sys::thaw(); capture::stop(true); a.exit(0) }); }, _ => {} })
                 .on_tray_icon_event(|t, e| if let TrayIconEvent::DoubleClick { .. } = e { show_main(t.app_handle()) });
             if let Some(i) = app.default_window_icon() { tray = tray.icon(i.clone()) }
             tray.build(app)?;
@@ -492,7 +568,9 @@ fn main() {
             std::thread::spawn(move || pad::run(a));
             let k = h.clone();
             std::thread::spawn(move || hud::run(Some(k)));
-            std::thread::spawn(move || watch_game(b));
+            std::thread::spawn(move || { boost::recover(); watch_game(b) });
+            std::thread::spawn(discord::run);
+            std::thread::spawn(snap::run);
             let c = h.clone();
             std::thread::spawn(move || update::watch(c));
             // библиотека и программы читаются, пока открывается окно
@@ -501,8 +579,11 @@ fn main() {
             Ok(())
         })
         .on_window_event(|w, e| {
-            if let WindowEvent::Destroyed = e { match w.label() { "main" => { pad::MAIN.store(0, Relaxed); pad::TEST.store(false, Relaxed) } "keyboard" => pad::KEYBOARD.store(false, Relaxed), "overlay" => pad::OVERLAY.store(0, Relaxed), "web" => pad::WEB.store(false, Relaxed), _ => {} } }
-            if let (WindowEvent::Focused(f), "main") = (e, w.label()) { let _ = w.app_handle().emit_to("main", "focus", *f); }
+            if let WindowEvent::Destroyed = e { match w.label() { "main" => { if PAGE.lock().is_ok_and(|p| p.is_none()) { pad::MAIN.store(0, Relaxed) } pad::TEST.store(false, Relaxed); pad::ARCADE.store(false, Relaxed); pad::LEARN.store(-1, Relaxed); std::thread::spawn(engine::stop); } "keyboard" => pad::KEYBOARD.store(false, Relaxed), "overlay" => pad::OVERLAY.store(0, Relaxed), "web" => pad::WEB.store(false, Relaxed), _ => {} } }
+            if let (WindowEvent::Focused(f), "main") = (e, w.label()) {
+                let _ = w.app_handle().emit_to("main", "focus", *f);
+                if engine::wanted() { let f = *f; std::thread::spawn(move || if f { engine::under() } else { std::thread::sleep(Duration::from_millis(350)); if sys::iconic(pad::MAIN.load(Relaxed)) { engine::hide() } }); }
+            }
         })
         .build(tauri::generate_context!()).expect("JoyDock")
         // без окон программа продолжает работать: геймпад управляет рабочим столом
