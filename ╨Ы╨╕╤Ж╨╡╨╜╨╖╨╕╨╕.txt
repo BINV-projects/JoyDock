@@ -1,0 +1,9 @@
+JoyDock использует открытые компоненты:
+
+Tauri, wry, tao: MIT или Apache-2.0, https://tauri.app
+SDL3: zlib, https://libsdl.org (изменённая версия: добавлена поддержка Flydigi Direwolf 3 и 4)
+Inter: SIL Open Font License 1.1, https://rsms.me/inter
+Microsoft Edge WebView2 Loader: лицензия Microsoft (BSD-3-Clause), https://www.nuget.org/packages/Microsoft.Web.WebView2
+Библиотеки Rust из crates.io: MIT, Apache-2.0 и совместимые; полный список в Cargo.lock.
+
+Steam, Epic Games, GOG, YouTube, Twitch, Xbox, PlayStation, Nintendo и Wallpaper Engine принадлежат своим владельцам. JoyDock с ними не связан.
